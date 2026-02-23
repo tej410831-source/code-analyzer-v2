@@ -140,58 +140,24 @@ class StructuralAnalyzer:
         return defs
 
     def _detect_cycles(self, graph: Dict[str, Set[str]]) -> List[List[str]]:
-        """Find circular import dependencies."""
-        cycles = []
-        # Simplified DFS for cycles
-        def find_path(current, visited, path):
-            visited.add(current)
-            path.append(current)
-            
-            # Approximate mapping: imports are module names, keys are file paths
-            # We need to map module names back to file paths or check strictly by name
-            # This is hard without full module resolution. 
-            # For now, we cycle check simplistic "names" if plausible?
-            # actually, let's skip complex mapping:
-            # If we see import 'utils', and we scanned 'utils.py', we assume link.
-            
-            imps = graph.get(current, set())
-            
-            # Simple heuristic mapping for this project structure
-            # If imported name appears in a scanned file path
-            targets = []
-            for imp in imps:
-                # Find matching file in graph keys
-                for fpath in graph.keys():
-                    if imp in fpath or (imp + ".py") in fpath:
-                         targets.append(fpath)
-            
-            for neighbor in targets:
-                if neighbor in path:
-                    # Found cycle
-                    cycle_slice = path[path.index(neighbor):] + [neighbor]
-                    # Format nicely
-                    clean_cycle = [Path(p).name for p in cycle_slice]
-                    if clean_cycle not in cycles:
-                        cycles.append(clean_cycle)
-                elif neighbor not in visited:
-                    find_path(neighbor, visited, path)
-            
-            path.pop()
-            visited.remove(current)
+        """Find circular import dependencies using networkx.simple_cycles()."""
+        # Build a file-name-keyed DiGraph.
+        # Map import names back to known file stems so edges are file → file.
+        stem_to_file = {Path(p).stem: p for p in graph.keys()}
 
-        # check all nodes
-        # Optimization: only check if unvisited? Cycle detection usually needs full DFS
-        # But for limited set ok.
-        
-        # Only run on subset to avoid massive recursion in huge repos
-        # We limit to finding first few cycles
-        try:
-            for node in list(graph.keys()):
-                find_path(node, set(), [])
-                if len(cycles) > 5: break
-        except RecursionError:
-            pass
-            
+        G = nx.DiGraph()
+        for file_path, imports in graph.items():
+            for imp in imports:
+                # Resolve the import to a file in the scanned set if possible
+                target = stem_to_file.get(imp)
+                if target and target != file_path:
+                    G.add_edge(file_path, target)
+
+        cycles = []
+        for cycle in nx.simple_cycles(G):
+            clean_cycle = [Path(p).name for p in cycle]
+            cycles.append(clean_cycle)
+
         return cycles
 
     def _detect_function_cycles(self, symbol_builder: SymbolTableBuilder) -> List[List[STSymbol]]:
@@ -289,39 +255,25 @@ class StructuralAnalyzer:
                     if target and target != sym or (target == sym and call_info.get("receiver") != "super"):
                         graph[sym].append(target)
         
-        # Find Cycles (DFS)
-        cycles = []
-        visited = set()
-        recursion_stack = []
-        
-        def dfs(current: STSymbol):
-            visited.add(current)
-            recursion_stack.append(current)
-            
-            for neighbor in graph.get(current, []):
-                if neighbor in recursion_stack:
-                    cycle_start = recursion_stack.index(neighbor)
-                    cycle = recursion_stack[cycle_start:]
-                    cycles.append(list(cycle))
-                elif neighbor not in visited:
-                    dfs(neighbor)
-            
-            recursion_stack.pop()
-        
-        for sym in graph.keys():
-            if sym not in visited:
-                dfs(sym)
-        
-        # Dedup cycles
+        # Build a networkx DiGraph from the Symbol → [Symbol] graph and
+        # use nx.simple_cycles() — avoids recursion limits and manual dedup.
+        G = nx.DiGraph()
+        # Map qualified_name → Symbol for result reconstruction
+        qname_to_sym = {}
+        for sym, neighbors in graph.items():
+            qname_to_sym[sym.qualified_name] = sym
+            G.add_node(sym.qualified_name)
+            for nb in neighbors:
+                if nb and nb is not sym:
+                    qname_to_sym[nb.qualified_name] = nb
+                    G.add_edge(sym.qualified_name, nb.qualified_name)
+
         unique_cycles = []
-        seen_str = set()
-        
-        for cyc in cycles:
-            sig = "->".join(sorted([s.qualified_name for s in cyc]))
-            if sig not in seen_str:
-                seen_str.add(sig)
-                unique_cycles.append(cyc)
-        
+        for cycle_qnames in nx.simple_cycles(G):
+            cycle_syms = [qname_to_sym[qn] for qn in cycle_qnames if qn in qname_to_sym]
+            if cycle_syms:
+                unique_cycles.append(cycle_syms)
+
         return unique_cycles
 
     def _detect_dead_code(self, symbol_builder: SymbolTableBuilder) -> List[Dict]:

@@ -62,3 +62,12 @@ report.html
 *.bak
 test_syntax_errors.c
 test_syntax_errors.h
+
+# Model files (large binary weights - do not push to git)
+models/
+*.gguf
+*.bin
+*.safetensors
+*.pt
+*.ckpt
+*.pth

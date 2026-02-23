@@ -9,7 +9,8 @@ import hashlib
 import json
 
 class VLLMClient:
-    def __init__(self, base_url: str = "http://localhost:8000/v1", model: str = "Qwen/Qwen2.5-Coder-7B-Instruct"):
+    #def __init__(self, base_url: str = "http://localhost:8000/v1", model: str = "Qwen/Qwen2.5-Coder-7B):
+    def __init__(self, base_url: str = "http://localhost:11434/v1", model: str = "qwen2.5-coder:3b"):
         self.client = AsyncOpenAI(
             base_url=base_url,
             api_key="EMPTY"

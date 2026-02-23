@@ -22,11 +22,12 @@ warnings.filterwarnings("ignore", category=FutureWarning, module="tree_sitter")
 app = typer.Typer(help="Advanced Hybrid Static + AI Code Analysis System")
 console = Console()
 
-@app.command()
+@app.command(name="analyze")
 def analyze(
     folder: Path = typer.Argument(..., help="Folder to analyze"),
     output: Path = typer.Option("report.json", "--output", "-o", help="Output report path"),
-    vllm_url: str = typer.Option("http://127.0.0.1:8000/v1", "--vllm-url", help="LLM server URL (OpenAI-compatible)"),
+    #vllm_url: str = typer.Option("http://127.0.0.1:8000/v1", "--vllm-url", help="LLM server URL (OpenAI-compatible)"),
+    vllm_url: str = typer.Option("http://localhost:11434/v1", "--vllm-url", help="LLM server URL (Ollama: :11434/v1, vLLM: :8000/v1)"),
     generate_fixes: bool = typer.Option(True, "--fixes/--no-fixes", "--generate-fixes", help="Generate code fixes"),
 
 ):
@@ -78,6 +79,11 @@ def analyze(
     
     # Run async analysis
     asyncio.run(run_analysis(folder, output, vllm_url, generate_fixes, analysis_mode))
+
+@app.command()
+def version():
+    """Show system version."""
+    console.print("[bold green]Advanced Code Analyzer v2.0.0[/bold green]")
 
 async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes: bool, analysis_mode: str = "full"):
     from core.scanner import FileScanner
@@ -366,92 +372,26 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
             parse_result = struct_analyzer.parser.parse(code, file_path)
             functions = parse_result.get("functions", [])
             
-            # Context extraction
-            imports_str = ""
-            global_vars_str = ""
-            parsed_imports = parse_result.get("imports", [])
-            if parsed_imports:
-                imp_lines = []
-                for imp in parsed_imports:
-                    if isinstance(imp, dict):
-                        mod = imp.get("module", "")
-                        nms = imp.get("names", [])
-                        if nms: imp_lines.append(f"from {mod} import {', '.join(nms)}")
-                        elif mod: imp_lines.append(mod)
-                    else: imp_lines.append(str(imp))
-                imports_str = "\n".join(imp_lines)
-            
-            parsed_globals = parse_result.get("global_vars", [])
-            if parsed_globals:
-                global_vars_str = "\n".join(parsed_globals)
-            
+            # ── Context: build cross-file signature hints from symbol table ──────
+            # Instead of raw import strings, resolve what each function the target
+            # CALLS actually looks like (signature only, not the full body).
+            # This is far more useful context for a small LLM.
             language = lang_map.get(file_path.suffix, 'python')
             skip_file = False
 
-            # 1. Globals Analysis
-            if global_vars_str:
-                global_bugs, global_fix = await bug_detector.analyze_symbol(
-                    "Global Variables", global_vars_str, language, file_path,
-                    class_context="", dependency_hints="", 
-                    global_vars="", imports_list=imports_str
-                )
-                global_priority_bugs = [b for b in global_bugs if b.severity.lower() in ['critical', 'high', 'medium', 'low']]
-                if global_priority_bugs:
-                     console.print("\n" + "─"*50)
-                     console.print(f"[bold red]BUGS DETECTED[/bold red] in [cyan]Global Variables[/cyan]")
-                     
-                     for i, bug in enumerate(global_priority_bugs, 1):
-                         console.print(f"\n[bold]{i}. Issue:[/bold] {bug.description}")
-                         console.print(f"[green]   Suggestion:[/green] {bug.suggestion}")
-                     
-                     # Show ONE integrated AI code patch for globals
-                     if global_fix and global_fix.strip():
-                        console.print(Panel(
-                            Syntax(global_fix, language, theme="monokai", line_numbers=True),
-                            title=f"[bold blue]UNIFIED FIX for Global Variables[/bold blue]", 
-                            border_style="blue"
-                        ))
-                     else:
-                        console.print(f"\n  [dim]No code patch generated for these issues.[/dim]")
-                    
-                     action = Prompt.ask("\n[bold]Next [[white]Enter[/white]=Next, [white]s[/white]=Skip File][/bold]", choices=["", "s"], default="")
-                     if action == "s":
-                         continue
-                else:
-                    console.print(f"  [green]✓ No major bugs found in Global Variables.[/green]")
-
-            # 2. Global Code Analysis (Fallback for top-level code)
-            significant_top_level = False
-            if parse_result.get("calls") and len(parse_result.get("calls", [])) > 0:
-                significant_top_level = True
-            
-            if significant_top_level:
-                console.print(f"  [dim]Auditing: Global/Top-level Code...[/dim]")
-                file_bugs, file_corrected_code = await bug_detector.analyze_code(file_path, code, language)
-                filter_file_bugs = [b for b in file_bugs if b.severity.lower() in ['critical', 'high', 'medium', 'low']]
-                
-                if filter_file_bugs:
-                    console.print("\n" + "─"*50)
-                    console.print(f"[bold red]BUGS DETECTED[/bold red] in [cyan]Global Code[/cyan]")
-                    
-                    for i, bug in enumerate(filter_file_bugs, 1):
-                        console.print(f"\n[bold]{i}. Issue:[/bold] {bug.description}")
-                        console.print(f"[green]   Suggestion:[/green] {bug.suggestion}")
-                    
-                    if file_corrected_code:
-                        console.print(Panel(
-                            Syntax(file_corrected_code, language, theme="monokai", line_numbers=True),
-                            title=f"[bold blue]UNIFIED FIX for Global Code[/bold blue]", 
-                            border_style="blue"
-                        ))
-                    else:
-                        console.print(f"\n  [dim]No code patch generated for these issues.[/dim]")
-                    
-                    action = Prompt.ask("\n[bold]Next [[white]Enter[/white]=Next, [white]s[/white]=Skip File][/bold]", choices=["", "s"], default="")
-                    if action == "s":
-                        continue
-                else:
-                    console.print(f"  [green]✓ No major bugs found in Global Code.[/green]")
+            def build_cross_file_signatures(func_data: dict) -> str:
+                """Return signature strings of functions this target calls,
+                resolved via the global symbol table."""
+                sigs = []
+                for call_name in func_data.get("calls", []):
+                    matches = symbol_table.find_symbols_by_name(call_name)
+                    for sym in matches:
+                        # Skip the function itself to avoid trivial self-references
+                        if sym.file == file_path and sym.name == func_data.get("name"):
+                            continue
+                        origin = f"{sym.file.name}" if sym.file != file_path else "same file"
+                        sigs.append(f"# from {origin}\n{sym.signature}")
+                return "\n".join(sigs) if sigs else ""
 
             # 2. Sequential Function Analysis
             for target_func in functions:
@@ -477,12 +417,15 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
                 if target_func.get("calls"):
                     dep_hints += "Functions this calls: " + ", ".join(target_func["calls"]) + "\n"
 
+                # Resolve cross-file signatures for what this function calls
+                cross_file_ctx = build_cross_file_signatures(target_func)
+
                 # LLM Analysis
                 console.print(f"  [dim]Auditing: {sym_name}...[/dim]")
                 bugs, corrected_code = await bug_detector.analyze_symbol(
                     sym_name, target_func["body_code"], language, file_path,
                     class_context=class_ctx, dependency_hints=dep_hints,
-                    global_vars=global_vars_str, imports_list=imports_str
+                    global_vars="", imports_list=cross_file_ctx
                 )
                 
                 priority_bugs = [b for b in bugs if b.severity.lower() in ['critical', 'high', 'medium', 'low']]

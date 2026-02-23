@@ -8,24 +8,25 @@
 pip install -r requirements.txt
 ```
 
-### 2. Start vLLM Server
+### 2. Start Local LLM Server
 
-**Download Qwen2.5-Coder model:**
+**Note for Mac Users:** `vLLM` currently has limited support for Apple Silicon. **Ollama** is the recommended way to run local models on Mac.
+
+**Download Qwen2.5-Coder model (using Ollama):**
 ```bash
-# Using Ollama (recommended)
 ollama pull qwen2.5-coder:7b-instruct
-
-# Or download from HuggingFace
-huggingface-cli download Qwen/Qwen2.5-Coder-7B-Instruct
 ```
 
-**Start vLLM server:**
+**Start Ollama server (OpenAI-compatible):**
 ```bash
-# Option 1: Using vLLM directly
-vllm serve Qwen/Qwen2.5-Coder-7B-Instruct --port 8000
-
-# Option 2: Using Ollama with OpenAI compatibility
+# Ollama serves on http://localhost:11434/v1 by default
 ollama serve
+```
+
+**For Linux/GPU Users (vLLM):**
+```bash
+# Start vLLM server
+python -m vllm.entrypoints.openai.api_server --model Qwen/Qwen2.5-Coder-7B-Instruct --port 8000
 ```
 
 **Verify server is running:**
@@ -198,24 +199,30 @@ CONTEXT_LINES_AFTER = 5   # Lines after error
 
 ## Troubleshooting
 
-### vLLM Server Not Responding
+### vLLM Installation Failed (Mac)
+If you see errors related to `vLLM` installation on Mac, it is likely because `vLLM` does not yet have official support for Apple Silicon (macOS). 
 
+**Solution:** Use **Ollama** instead. It is highly optimized for Mac and provides an OpenAI-compatible API.
+
+1. Install Ollama from [ollama.com](https://ollama.com).
+2. Run `ollama serve`.
+3. Use the URL `http://localhost:11434/v1` in `main.py`.
+
+### Python/Pip Commands Not Found
+On Mac, you might need to use `python3` and `pip3` instead of `python` and `pip`:
 ```bash
-# Check if server is running
+python3 -m pip install -r requirements.txt
+python3 main.py analyze . --vllm-url http://localhost:11434/v1
+```
+
+### Server Not Responding
+```bash
+# Check if Ollama is running
+curl http://localhost:11434/v1/models
+
+# Check if vLLM (Linux) is running
 curl http://localhost:8000/v1/models
-
-# Restart server
-vllm serve Qwen/Qwen2.5-Coder-7B-Instruct --port 8000
 ```
-
-### Syntax Fixes Not Working
-
-Check the console output:
-```
-✗ Fix generation failed: Connection refused
-```
-
-This means vLLM server is not accessible.
 
 ### Large Files Timeout
 

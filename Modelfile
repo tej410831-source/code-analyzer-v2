@@ -1,0 +1,10 @@
+FROM ./models/qwen2.5-coder-3b-instruct-q4_k_m.gguf
+PARAMETER temperature 0.2
+PARAMETER stop "<|endoftext|>"
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+TEMPLATE """<|im_start|>system
+<|im_start|>user
+{{ .Prompt }}<|im_end|>
+<|im_start|>assistant
+"""
