@@ -17,10 +17,10 @@ Open a terminal and start the background server:
 ollama serve
 ```
 
-### Step 3: Pull and Run the Model
-In a new terminal tab, pull the required model (we recommend `qwen2.5-coder` for code analysis tasks):
+### Step 3: Load the Local Model
+If you have already downloaded the model (e.g., `qwen2.5-coder-3b-instruct-q4_k_m.gguf`) to the `./models/` directory, you can create the model using the provided `Modelfile` in the root of the project:
 ```bash
-ollama pull qwen2.5-coder
+ollama create qwen2.5-coder -f Modelfile
 ```
 *(You can also use `ollama run qwen2.5-coder` to test it in the terminal. Type `/bye` to exit).*
 
@@ -45,12 +45,12 @@ pip install vllm
 ```
 
 ### Step 2: Start the vLLM Server
-Start the OpenAI-compatible API server using your chosen HuggingFace model. 
-For example, to run the Qwen 2.5 Coder 7B model:
+Start the OpenAI-compatible API server using either a HuggingFace model identifier or a **local path** to your model directory (containing the safetensors/bin files):
 ```bash
-python3 -m vllm.entrypoints.openai.api_server --model Qwen/Qwen2.5-Coder-7B-Instruct
+# Using a local path
+python3 -m vllm.entrypoints.openai.api_server --model <path to model>
 ```
-*Note: This will download the model weights from HuggingFace if they aren't already cached.*
+*Note: vLLM will automatically detect the model type from the files in that directory.*
 
 ### Step 3: Run the Analyzer
 Execute the analyzer pointing to the vLLM API endpoint. 
