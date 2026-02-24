@@ -9,6 +9,10 @@ import json
 from utils.llm_utils import extract_json, robust_json_load
 
 class SemanticBug:
+    """
+    Represents a detected semantic or logical bug in the codebase.
+    Encapsulates the bug type, severity, location, and a suggested fix.
+    """
     def __init__(self, bug_type: str, severity: str, line: int, description: str, suggestion: str):
         self.type = bug_type
         self.severity = severity
@@ -18,7 +22,9 @@ class SemanticBug:
 
 class LLMBugDetector:
     """
-    Detects semantic bugs using LLM inference.
+    Detects semantic bugs using LLM inference by analyzing isolated functions 
+    or full files. Formulates rich context prompts including class context, 
+    dependencies, and globals to reduce LLM hallucinations and improve accuracy.
     """
     
     def __init__(self, llm_client):
@@ -37,8 +43,25 @@ class LLMBugDetector:
         verbose: bool = False
     ) -> tuple[List[SemanticBug], str]:
         """
-        Analyze a specific symbol (function/method) with focused context.
-        Returns: (List[SemanticBug], corrected_code)
+        Analyzes a specific symbol (such as a function or method) by sending a 
+        targeted prompt to the LLM. The prompt is enriched with the symbol's 
+        surrounding class context, upstream dependencies, and module-level globals 
+        to ensure accurate, context-aware bug detection.
+        
+        Args:
+            symbol_name (str): The name of the function or method being analyzed.
+            code (str): The raw source code of the symbol.
+            language (str): The programming language (e.g., 'python').
+            file_path (Path): The path to the file containing the symbol.
+            class_context (str): The skeleton of the enclosing class, if applicable.
+            dependency_hints (str): Information about functions/classes this symbol calls.
+            global_vars (str): Module-level global variables available to the symbol.
+            imports_list (str): The list of imports available in the file.
+            verbose (bool): If True, prints the complete constructed LLM prompt.
+            
+        Returns:
+            tuple[List[SemanticBug], str]: A tuple containing a list of detected SemanticBug 
+                                           objects and the LLM's proposed corrected code block.
         """
         prompt = self._build_focused_prompt(
             symbol_name, code, language, file_path.name, 
@@ -77,6 +100,24 @@ class LLMBugDetector:
         self, name: str, code: str, lang: str, file: str, 
         class_ctx: str, dep_hints: str, global_vars: str, imports: str
     ) -> str:
+        """
+        Constructs the detailed system prompt for the localized `analyze_symbol` workflow.
+        Assembles module context, class skeletons, structural dependencies, and the target 
+        code block, instructing the LLM to output a strict JSON format containing bugs and fixes.
+        
+        Args:
+            name (str): Target symbol name.
+            code (str): Target symbol source code.
+            lang (str): Programming language.
+            file (str): File name.
+            class_ctx (str): Enclosing class context/skeleton.
+            dep_hints (str): Textual representation of upstream dependencies.
+            global_vars (str): File-level global variables.
+            imports (str): File-level imports.
+            
+        Returns:
+            str: The fully formatted LLM prompt string.
+        """
         ctx_section = ""
         
         # Module-level context (imports and globals)
@@ -150,8 +191,26 @@ Respond with a JSON object:
         verbose: bool = False
     ) -> tuple[List[SemanticBug], str, str, str]:
         """
-        Analyzes an Audit Unit (Class or Standalone Function) using a High-Fidelity Context Packet.
-        Returns: (List[SemanticBug], corrected_code, mock_execution_trace, socratic_critique)
+        Executes an advanced, high-fidelity bug detection pass on an 'Audit Unit' 
+        using a multi-layered Context Packet. Demands the LLM to perform a mental 
+        execution trace and a 'Socratic Self-Critique' to drastically reduce false positives.
+        
+        Args:
+            symbol_name (str): The target symbol being audited.
+            layer1 (str): World state / module globals and imports.
+            layer2 (str): Upstream API map (definitions of things the target relies on).
+            layer3 (str): The target source code to audit.
+            layer4 (str): Dependency contracts (what the target returns/mutates).
+            language (str): Programming language.
+            file_name (str): The name of the file being processed.
+            verbose (bool): If True, prints the generated High-Fidelity prompt.
+            
+        Returns:
+            tuple[..., str, str, str]: A tuple of:
+                - List[SemanticBug]: Detected and critiqued bugs.
+                - str: The corrected target code.
+                - str: The LLM's internal execution mock trace (Step 1).
+                - str: The LLM's Socratic critique of its own findings (Step 3).
         """
         prompt = self._build_audit_unit_prompt(symbol_name, layer1, layer2, layer3, layer4, language, file_name)
 
@@ -189,6 +248,11 @@ Respond with a JSON object:
     def _build_audit_unit_prompt(
         self, name: str, layer1: str, layer2: str, layer3: str, layer4: str, lang: str, file_name: str
     ) -> str:
+        """
+        Constructs the High-Fidelity Multi-Layered prompt for `analyze_audit_unit`.
+        Separates the context into rigid XML-like blocks (<LAYER_1...>, etc.) and defines 
+        a strict three-step reasoning process (Trace, Find, Critique) for the LLM.
+        """
         return f"""You are a Senior Semantic Code Auditor for {lang}.
 Your job is to find state mismatches, contract violations, logic contradictions, and memory leaks.
 You must perform a 'mental-model' trace and a 'Socratic Self-Critique' before finalizing issues.
@@ -244,8 +308,17 @@ Respond ONLY with a JSON object in this format:
 
     async def analyze_code(self, file_path: Path, code: str, language: str, verbose: bool = False) -> tuple[List[SemanticBug], str]:
         """
-        Analyze the entire file content.
-        Returns: (List[SemanticBug], corrected_code)
+        Analyzes an entire source file iteratively in a single LLM pass.
+        Useful for smaller scripts where isolating individual symbols is unnecessary.
+        
+        Args:
+            file_path (Path): Path to the target file.
+            code (str): The complete source code of the file.
+            language (str): Programming language.
+            verbose (bool): If True, prints the generated whole-file prompt.
+            
+        Returns:
+            tuple[List[SemanticBug], str]: Detected bugs and the entire corrected file.
         """
         prompt = self._build_detection_prompt(file_path, code, language)
         
@@ -279,6 +352,11 @@ Respond ONLY with a JSON object in this format:
             return [], ""
     
     def _build_detection_prompt(self, file_path: Path, code: str, language: str) -> str:
+        """
+        Constructs the system prompt for the whole-file `analyze_code` workflow.
+        Instructs the LLM to locate logical and security bugs across the absolute scope
+        of the provided script and return a holistic JSON response.
+        """
         return f"""You are a senior {language} code auditor. 
 Identify ONLY concrete, actionable logical bugs and provide a code patch for each.
 BE EXTREMELY PEDANTIC. Report anything that breaks logic or creates risks.

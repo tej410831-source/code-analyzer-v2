@@ -10,7 +10,8 @@ from core.symbol_table import Symbol, SymbolTableBuilder
 
 class CallGraphBuilder:
     """
-    Builds directed graph of function calls across the codebase.
+    Builds a directed graph of function calls across the entire codebase.
+    Uses NetworkX to detect dead code, analyze call chains, and map file-to-file dependencies.
     """
     
     def __init__(self, symbol_table: SymbolTableBuilder):
@@ -21,7 +22,11 @@ class CallGraphBuilder:
     
     def build_call_graph(self, parsed_files: Dict[Path, dict]):
         """
-        Build call graph and file dependency graph from parsed file data.
+        Builds both the function call graph and the file dependency graph from raw parsed file data.
+
+        Args:
+            parsed_files (Dict[Path, dict]): The output from `StructuralParser.parse()`,
+                                             keyed by local file paths.
         """
         # Phase 1: Add all function nodes
         for qualified_name, symbol in self.symbol_table.symbols.items():
@@ -66,8 +71,20 @@ class CallGraphBuilder:
     
     def _resolve_call(self, call_name: str, current_file: Path) -> str:
         """
-        Resolve a function call to its qualified name.
-        Simple heuristic: check if exact match exists in symbol table.
+        Resolves a raw string function call (e.g., `calculate()`) into a fully qualified name
+        (e.g., `src.utils.math.calculate`).
+
+        Simple heuristic:
+        1. Try an exact match.
+        2. Filter all known symbols matching the short name.
+        3. Prefer the symbol that lives in the same physical file as the caller.
+
+        Args:
+            call_name (str): The raw name of the called function.
+            current_file (Path): The file where the call site exists.
+
+        Returns:
+            str: The fully qualified name if found, else None.
         """
         # Try exact match first
         if call_name in self.symbol_table.symbols:
@@ -88,7 +105,7 @@ class CallGraphBuilder:
         return None
     
     def _build_file_graph(self):
-        """Build file dependency graph from function call graph."""
+        """Build file dependency graph logically from the function call graph edges."""
         for caller, callee in self.function_graph.edges():
             caller_symbol = self.symbol_table.get_symbol(caller)
             callee_symbol = self.symbol_table.get_symbol(callee)
@@ -102,8 +119,11 @@ class CallGraphBuilder:
     
     def find_circular_dependencies(self) -> List[List[str]]:
         """
-        Detect circular dependencies in file graph.
-        Returns list of cycles (each cycle is a list of file paths).
+        Detect logical circular dependencies in the file import/call graph.
+
+        Returns:
+            List[List[str]]: A list of cyclic paths (e.g., `[['a.py', 'b.py', 'a.py']]`).
+                             Returns empty list on failure or acyclic graphs.
         """
         try:
             cycles = list(nx.simple_cycles(self.file_graph))
@@ -113,11 +133,15 @@ class CallGraphBuilder:
     
     def find_dead_code(self, entry_points: List[str] = None) -> List[Symbol]:
         """
-        Find functions never called from entry points.
-        
+        Identify functions that are declared but never invoked.
+        Uses topological graphing to find uncalled clusters.
+
         Args:
-            entry_points: List of qualified function names (e.g., ["main.main"])
-                         If None, finds functions with no incoming edges
+            entry_points (List[str], optional): Qualified names assumed strictly as entry points 
+                                                (e.g. `main()`). If None, detects any node with an in-degree of 0.
+
+        Returns:
+            List[Symbol]: Nodes detected as entirely isolated from the execution tree.
         """
         if entry_points:
             # Find all reachable functions from entry points
@@ -145,7 +169,12 @@ class CallGraphBuilder:
                 if self.symbol_table.get_symbol(qname)]
     
     def get_call_chain(self, from_func: str, to_func: str) -> List[str]:
-        """Get shortest call chain between two functions."""
+        """
+        Gets the shortest physical call-chain path between two functions using NetworkX `shortest_path`.
+
+        Returns:
+            List[str]: The qualified function trace path (caller to callee target).
+        """
         try:
             if nx.has_path(self.function_graph, from_func, to_func):
                 return nx.shortest_path(self.function_graph, from_func, to_func)

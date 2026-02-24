@@ -6,7 +6,11 @@ from utils.llm_utils import extract_json, robust_json_load, extract_xml_fixes, e
 from utils.diff_analyzer import DiffAnalyzer, Change
 
 class SyntaxFixGenerator:
-    """Generate fixes for syntax errors using vLLM with smart context extraction."""
+    """
+    Generates deterministic contextual fixes for syntax errors (Phase 2)
+    using an LLM. Handles intelligent code window extraction, indentation
+    normalization, and in-memory code patching.
+    """
     
     CONTEXT_LINES_BEFORE = 10 # Lines before error
     CONTEXT_LINES_AFTER = 10   # Lines after error
@@ -23,7 +27,9 @@ class SyntaxFixGenerator:
         errors: List
     ) -> Dict:
         """
-        Generate fix for syntax errors.
+        Public entry point to generate a fix for broken syntax.
+        Decides whether to skip trivial errors (e.g. unclosed triple quotes)
+        or pass the context window to the LLM.
         
         Args:
             file_path: Path to the file
@@ -49,7 +55,8 @@ class SyntaxFixGenerator:
         verbose: bool = False
     ) -> Dict:
         """
-        Suggest fixes for syntax errors sequentially, waiting for USER to apply them.
+        Interactive terminal workflow: Suggests fixes one by one, pausing
+        to allow the USER to manually copy-paste or accept them.
         """
         
         fixes_presented = 0
@@ -106,13 +113,9 @@ class SyntaxFixGenerator:
         interactive: bool = True
     ) -> Dict:
         """
-        Fix syntax errors one at a time with in-memory patching.
-        
-        NEW sequential workflow:
-        1. Show all errors in table
-        2. For each error: LLM fix → user review → apply patch (in memory)
-        3. Final validation after all patches
-        4. Return fixed code (caller writes to file)
+        Core autonomous workflow: Iterates through each syntax error,
+        generates an LLM patch, applies it to a working in-memory copy of the code,
+        and returns the fully patched file at the end.
         
         Args:
             file_path: Path to file
@@ -205,7 +208,9 @@ class SyntaxFixGenerator:
     
     async def _fix_single_error(self, code: str, error, file_path: Path, verbose: bool = False) -> Dict:
         """
-        Fix a single syntax error with focused context.
+        Generates a micro-targeted patch for a single syntax error by extracting
+        a 40-line context window, isolating the exact broken line, and prompting the LLM.
+        Reconstructs the precise patch region using `difflib`.
         
         Args:
             code: Current code (may have previous patches)
@@ -438,8 +443,8 @@ Now fix the broken line.
     
     def _is_placeholder_text(self, code: str, expected_lines: int) -> bool:
         """
-        Check if LLM returned template/placeholder text instead of real code.
-        Returns True if the code looks like echoed template text.
+        Heuristic check: Detects if the LLM hallucinated conversational template
+        text instead of returning actual parsable code (e.g. `[insert code here]`).
         """
         stripped = code.strip()
         
@@ -470,7 +475,8 @@ Now fix the broken line.
 
     def apply_patch_to_code(self, original_code: str, region: Dict, fixed_code: str) -> str:
         """
-        Replace region in original_code with fixed_code.
+        Replaces exactly the `start_line` to `end_line` slice within `original_code`
+        with the multiline string `fixed_code`.
         
         Args:
             original_code: Full file content
@@ -489,7 +495,10 @@ Now fix the broken line.
         return '\n'.join(patched_lines)
     
     def _check_skip_llm(self, code: str, errors: List) -> Optional[Dict]:
-        """Check if errors are trivial and should skip LLM, returning helpful message instead."""
+        """
+        Short-circuit optimization. If the error is trivially fixable by a human 
+        (e.g., mismatched triple quotes) and the LLM struggles with it, skip the LLM.
+        """
         lines = code.split('\n')
         
         for error in errors:

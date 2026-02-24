@@ -8,6 +8,10 @@ from core.symbol_table import Symbol, SymbolType
 
 
 class DuplicateFunction:
+    """
+    Data class representing a detected pair of functionally duplicate functions.
+    Stores the competing symbols, their structural similarity score, and LLM reasoning.
+    """
     def __init__(self, functions: List[Symbol], similarity: float, reason: str):
         self.functions = functions
         self.similarity = similarity
@@ -37,11 +41,34 @@ class CrossFileRedundancyDetector:
     AUTO_CONFIRM_THRESHOLD = 0.95    # above this → auto-confirm without LLM (near-exact structure only)
 
     def __init__(self, symbol_table, llm_client=None):
+        """
+        Initializes the redundancy detector.
+        
+        Args:
+            symbol_table (SymbolTableBuilder): The populated project symbol table.
+            llm_client: The LLM client used for semantic verification of structural matches.
+        """
         self.symbol_table = symbol_table
         self.llm_client = llm_client
 
     # ── Main entry point ─────────────────────────────────────────────
     async def detect_duplicates(self, console=None) -> List[DuplicateFunction]:
+        """
+        Executes the full deduplication pipeline across the codebase:
+        1. Finds exact text-match duplicates within the same scope.
+        2. Filters functions (skipping dunders and tiny methods).
+        3. Generates AST-based structural fingerprints for all candidates.
+        4. Compares fingerprints pairwise; discards low-similarity pairs.
+        5. Auto-confirms near-identical matches (>= 95% similarity).
+        6. Dispatches ambiguous structural matches (>= 30%) to the LLM for deep 
+           semantic verification.
+           
+        Args:
+            console: Rich console object for progress output (optional).
+            
+        Returns:
+            List[DuplicateFunction]: Detected duplicates with explanations and suggestions.
+        """
         duplicates = []
 
         # ── Step 0: exact duplicate definitions (same name, same scope) ──
@@ -176,7 +203,11 @@ class CrossFileRedundancyDetector:
     # ── Structural Fingerprinting ────────────────────────────────────
 
     def _fingerprint(self, code: str, extension: str) -> str:
-        """Route to language-specific fingerprinter."""
+        """
+        Routes the source code to the appropriate language-specific fingerprinter.
+        Converts raw code into a normalized, abstracted token sequence representing
+        its core structural logic.
+        """
         code = code.strip()
         if not code:
             return ""
@@ -188,12 +219,11 @@ class CrossFileRedundancyDetector:
 
     def _python_fingerprint(self, code: str) -> str:
         """
-        Walk the AST and collect node-type tokens.
-        Enhanced to differentiate:
-          - BinOp subtypes  (Add / Mult / Sub / ...)
-          - JoinedStr       (f-strings → "FStr")
-          - Constants       (str → "ConstStr", num → "ConstNum")
-        This makes math functions structurally different from string functions.
+        Generates a robust AST-based fingerprint for Python code.
+        Walks the syntax tree and collects node types, abstracting away variable 
+        and function names. Differentiates critical operators (e.g., '+' vs '*'), 
+        string formatting (f-strings), and constant types (numbers vs strings) to 
+        prevent false positive matches between unrelated logical domains.
         """
         try:
             tree = ast.parse(code)
@@ -219,8 +249,9 @@ class CrossFileRedundancyDetector:
 
     def _c_java_fingerprint(self, code: str) -> str:
         """
-        Regex-based keyword sequence for C / C++ / Java.
-        Extracts control-flow and type keywords in order.
+        Generates a fallback regex-based fingerprint for C, C++, and Java.
+        Strips names and extracts an ordered sequence of strict control flow 
+        and primitive type keywords.
         """
         keywords = re.findall(
             r'\b(if|else|for|while|do|switch|case|return|break|continue|'
@@ -234,7 +265,11 @@ class CrossFileRedundancyDetector:
     # ── Exact duplicate definitions ──────────────────────────────────
 
     def _find_duplicate_defs(self, tree, file_path, source: str) -> List[DuplicateFunction]:
-        """Find functions defined twice at the same scope in one file."""
+        """
+        Statically identifies identical function redefinitions within the same file and scope.
+        Useful for catching copy-paste errors where a developer re-declares the same 
+        function name consecutively.
+        """
         source_lines = source.splitlines()
         scopes: Dict[tuple, list] = {}
 
@@ -284,9 +319,13 @@ class CrossFileRedundancyDetector:
 
     async def _llm_verify(self, func1: Symbol, func2: Symbol) -> Dict:
         """
-        Ask the LLM whether two functions are functionally equivalent.
-        Returns dict with 'are_duplicates', 'shared_logic_summary',
-        'optimization_suggestion'.
+        Dispatches two structurally similar functions to the LLM for deep semantic comparison.
+        The LLM determines if they compute the exact same mathematical or logical result 
+        despite differing naming conventions, formatting, or loop vs recursion choices.
+        
+        Returns:
+            Dict: A dictionary containing 'are_duplicates' (bool), and optional 
+                  'shared_logic_summary' and 'optimization_suggestion' strings.
         """
         if not self.llm_client:
             return {"are_duplicates": False}
@@ -336,7 +375,11 @@ RULES:
             return {"are_duplicates": False}
 
     def _parse_llm_json(self, response: str) -> Dict:
-        """Extract JSON from LLM response with improved robustness."""
+        """
+        Robustly extracts the JSON verdict from the LLM's raw text response.
+        Handles markdown codeblocks, raw JSON objects, and falls back to text heuristics 
+        if parsing fails entirely.
+        """
         # 1. Look for JSON blocks
         json_blocks = re.findall(r'```json\s*(\{.*?\})\s*```', response, re.DOTALL)
         if not json_blocks:
@@ -363,7 +406,10 @@ RULES:
 
     @staticmethod
     def _safe_json_load(text: str) -> Dict:
-        """Parse JSON with boolean normalization."""
+        """
+        Parses JSON strings safely, automatically normalizing common LLM formatting quirks 
+        like capitalized Python booleans ('True' -> 'true').
+        """
         text = text.replace(': True', ': true').replace(': False', ': false')
         text = text.replace(':True', ':true').replace(':False', ':false')
         try:

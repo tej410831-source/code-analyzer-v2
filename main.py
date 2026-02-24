@@ -32,7 +32,16 @@ def analyze(
 
 ):
     """
-    Analyze code folder with interactive task selection.
+    Analyzes the specified code folder using an interactive menu.
+    Allows the user to select specific analysis phases (Syntax, Structural, 
+    Semantic, Redundancy, or Full Pipeline). Bootstraps the asynchronous 
+    analysis loop.
+    
+    Args:
+        folder (Path): Target directory containing the source code.
+        output (Path): Destination path for the final JSON/HTML report.
+        vllm_url (str): Endpoint URL for the connected LLM server.
+        generate_fixes (bool): Whether to auto-suggest code fixes using the LLM.
     """
     
     if not folder.exists():
@@ -86,6 +95,20 @@ def version():
     console.print("[bold green]Advanced Code Analyzer v2.0.0[/bold green]")
 
 async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes: bool, analysis_mode: str = "full"):
+    """
+    The core orchestrator for the analysis pipeline.
+    Executes selected phases based on the `analysis_mode`, coordinating 
+    file scanning, static syntax parsing, structural graph building, 
+    LLM semantic audits, and cross-file redundancy checks. 
+    Aggregates findings and outputs them interactively to the rich console.
+    
+    Args:
+        folder (Path): Target directory.
+        output (Path): Desired report output path.
+        vllm_url (str): Base URL for the LLM API.
+        generate_fixes (bool): If True, triggers interactive fix workflows.
+        analysis_mode (str): The specific phase(s) to execute ('full', 'syntax', etc.).
+    """
     from core.scanner import FileScanner
     from analyzers.static_syntax import StaticSyntaxAnalyzer, FileSyntaxError
     from analyzers.syntax_fix_generator import SyntaxFixGenerator

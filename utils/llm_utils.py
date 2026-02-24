@@ -1,3 +1,9 @@
+"""
+LLM Utility Functions
+Provides highly resilient extraction and parsing of LLM outputs (JSON, XML, Markdown),
+specifically handling common LLM formatting errors, unescaped characters, and truncated responses.
+"""
+
 import json
 import re
 import html
@@ -5,8 +11,14 @@ from typing import Optional, Dict, Any
 
 def extract_json(response: str) -> str:
     """
-    Extracts JSON string from an LLM response, handling markdown blocks 
-    and common formatting errors.
+    Extracts a raw JSON string from an LLM response narrative.
+    Looks for standard markdown JSON blocks (```json) or raw brace enclosures.
+    
+    Args:
+        response (str): The full text payload from the LLM.
+        
+    Returns:
+        str: The extracted and string-repaired JSON block.
     """
     json_str = ""
     # 1. Try to find markdown JSON block
@@ -31,8 +43,15 @@ def extract_json(response: str) -> str:
 
 def repair_json(json_str: str) -> str:
     """
-    Highly resilient JSON repair for LLM responses.
-    Handles raw newlines, unescaped quotes in strings, and bad encoding.
+    Highly resilient JSON string repair for LLM responses.
+    Handles raw newlines, unescaped internal quotes, bad encodings, and
+    Python-style triple-quote injection.
+    
+    Args:
+        json_str (str): The raw JSON string extracted from the LLM.
+        
+    Returns:
+        str: A structurally valid JSON string ready for `json.loads()`.
     """
     if not json_str:
         return ""
@@ -118,11 +137,19 @@ def repair_json(json_str: str) -> str:
 
 def robust_json_load(response: str) -> Optional[Dict[str, Any]]:
     """
-    The ultimate failsafe for LLM JSON responses.
-    Stages:
-    1. Standard extract + repair + json.loads
-    2. Heuristic regex key-value extraction
-    3. Deep search for specific known keys (fixed_code, explanation, issues)
+    The ultimate failsafe for loading LLM JSON responses into Python dictionaries.
+    
+    Execution Stages:
+    1. Standard `json.loads` after extraction and repair.
+    2. Deep regex-based character extraction to bypass catastrophic escaping errors.
+    3. Regional array extraction (fetching the `fixes` list even if the wrapper is broken).
+    4. Greedy key-value pair extraction if the JSON object structure is entirely ruined.
+    
+    Args:
+        response (str): The full LLM output.
+        
+    Returns:
+        Optional[Dict[str, Any]]: The parsed dictionary, or None if completely unrecoverable.
     """
     if not response:
         return None
@@ -249,7 +276,10 @@ def robust_json_load(response: str) -> Optional[Dict[str, Any]]:
     return None
 
 def fast_repair_and_load(json_str: str) -> Optional[Dict[str, Any]]:
-    """Regex-based key-value extraction for broken JSON structures."""
+    """
+    Fallback regex-based key-value extraction for fundamentally broken JSON structures.
+    Uses positive lookaheads to parse out dictionary key/pairs without relying on AST parsing.
+    """
     try:
         results = {}
         # Matches "key": "value" pairs with comma or brace lookahead
@@ -268,13 +298,21 @@ def fast_repair_and_load(json_str: str) -> Optional[Dict[str, Any]]:
 
 def extract_xml_fixes(response: str) -> Optional[Dict[str, Any]]:
     """
-    Extracts fixes from XML-style LLM response.
-    Format:
-    <FIX>
-        <REGION>1</REGION>
-        <CODE>...</CODE>
-        <EXPLANATION>...</EXPLANATION>
-    </FIX>
+    Extracts structured data from an XML-formatted LLM response.
+    Specifically parses <FIX> blocks used in Syntax Error resolution.
+    
+    Expected Format:
+        <FIX>
+            <REGION>1</REGION>
+            <CODE>...</CODE>
+            <EXPLANATION>...</EXPLANATION>
+        </FIX>
+        
+    Args:
+        response (str): The raw LLM XML narrative.
+        
+    Returns:
+        Optional[Dict[str, Any]]: A dictionary containing a list of extracted fixes, or None if empty.
     """
     fixes = []
     

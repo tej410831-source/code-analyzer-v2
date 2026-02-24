@@ -9,12 +9,18 @@ import json
 
 class HTMLReportGenerator:
     """
-    Generates beautiful HTML dashboard for analysis results.
+    Generates a beautiful, responsive HTML dashboard for presenting
+    the final results from all the executed code analysis phases.
     """
     
     def generate(self, report_data: Dict, output_path: Path):
         """
-        Generate HTML report from analysis data.
+        Main runner: Builds the HTML document and writes it to the disk.
+
+        Args:
+            report_data (Dict): The aggregated JSON-serializable dictionary containing
+                                metadata, summary stats, syntax errors, and bugs.
+            output_path (Path): Path where the `.html` file should be written.
         """
         html = self._build_html(report_data)
         
@@ -22,7 +28,15 @@ class HTMLReportGenerator:
             f.write(html)
     
     def _build_html(self, data: Dict) -> str:
-        """Build complete HTML document."""
+        """
+        Constructs the entire HTML string, injecting CSS and formatting metrics.
+        
+        Args:
+            data (Dict): The analysis dictionary.
+            
+        Returns:
+            str: The raw HTML templated string.
+        """
         
         metadata = data.get("metadata", {})
         summary = data.get("summary", {})
@@ -236,6 +250,7 @@ class HTMLReportGenerator:
 </html>"""
     
     def _render_syntax_errors(self, syntax_errors: Dict) -> str:
+        """Helper method to format the Phase 2 Syntax Errors section into HTML cards."""
         if not syntax_errors:
             return '<div class="empty-state">✅ No syntax errors found!</div>'
         
@@ -255,6 +270,7 @@ class HTMLReportGenerator:
         return html
     
     def _render_cross_file(self, cross_file: Dict) -> str:
+        """Helper method to format Phase 4 Structural Analysis (Dead Code & Circular Deps)."""
         circular = cross_file.get('circular_dependencies', [])
         dead_code = cross_file.get('dead_code', [])
         
@@ -294,6 +310,7 @@ class HTMLReportGenerator:
         return html
     
     def _render_redundancy(self, duplicates: List) -> str:
+        """Helper method to format Phase 5 Redundancy Analysis (Duplicate Functions)."""
         if not duplicates:
             return '<div class="empty-state">✅ No duplicate functions found!</div>'
         

@@ -17,6 +17,10 @@ except ImportError:
     TREESITTER_AVAILABLE = False
 
 class FileSyntaxError:
+    """
+    Standardized data class for tracking syntax errors across different parsing backends
+    (Python AST vs. Tree-sitter).
+    """
     def __init__(self, message: str = "", parser: str = "unknown", line: int = 0, column: int = 0):
         self.line = line
         self.column = column
@@ -27,7 +31,11 @@ class FileSyntaxError:
         self.severity = "critical"
 
 class StaticSyntaxAnalyzer:
-    """Analyze source files for syntax errors using native AST (Python) or Tree-sitter (C/C++/Java)."""
+    """
+    Analyzes source files for gross syntax logic errors.
+    Acts as the main driver for Phase 2, relying strictly on deterministic compilers
+    (native `ast` for Python, `tree-sitter` for C/C++/Java) instead of an LLM.
+    """
     
     def __init__(self, llm_client=None):
         self.llm_client = llm_client
@@ -57,8 +65,14 @@ class StaticSyntaxAnalyzer:
     
     def analyze_file(self, file_path: Path) -> Tuple[bool, List[FileSyntaxError]]:
         """
-        Analyze a file for syntax errors.
-        Now fully synchronous — no LLM calls needed for detection.
+        Reads a file from disk and checks it for syntax errors.
+        Fully synchronous and deterministic — does not invoke the LLM.
+        
+        Args:
+            file_path (Path): Absolute or relative path to the file.
+            
+        Returns:
+            Tuple[bool, List[FileSyntaxError]]: (True if valid, List of found errors if False).
         """
         if not file_path.exists():
              return False, [FileSyntaxError(f"File not found: {file_path}", "os-error")]
@@ -87,7 +101,8 @@ class StaticSyntaxAnalyzer:
 
     def analyze_code(self, code: str, extension: str) -> Tuple[bool, List[FileSyntaxError]]:
         """
-        Analyze code string directly (synchronous).
+        Public entry point to analyze a raw string of code rather than a file.
+        Useful for testing or memory-buffered code.
         """
         if extension == '.py':
             return self._check_python_code(code)
@@ -99,7 +114,9 @@ class StaticSyntaxAnalyzer:
         return True, []
     
     def _check_python_code(self, source: str) -> Tuple[bool, List[FileSyntaxError]]:
-        """Check Python code string using ast module."""
+        """
+        Uses Python's built-in `ast` module to validate code parsing.
+        """
         try:
             ast.parse(source)
             return True, []
@@ -122,9 +139,9 @@ class StaticSyntaxAnalyzer:
 
     def _check_treesitter_syntax(self, source: str, language: str) -> Tuple[bool, List[FileSyntaxError]]:
         """
-        Check C/C++/Java code using Tree-sitter.
-        Walks the parse tree for ERROR and MISSING nodes.
-        Deduplicates nested errors (if parent is ERROR, skip children).
+        Checks C, C++, or Java code using a compiled Tree-sitter AST.
+        Walks the tree looking specifically for `ERROR` and `MISSING` nodes.
+        Deduplicates deep nested errors by ignoring children if their parent is already an error.
         """
         parser = self.ts_parsers[language]
         tree = parser.parse(bytes(source, 'utf-8'))

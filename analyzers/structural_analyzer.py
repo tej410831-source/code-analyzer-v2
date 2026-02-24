@@ -14,6 +14,11 @@ class StructuralAnalyzer:
     """
     
     def __init__(self):
+        """
+        Initializes the StructuralAnalyzer.
+        Sets up the AST parser, symbol table builder, and directed graphs 
+        for call hierarchies and module dependencies.
+        """
         self.parser = StructuralParser()
         self.symbol_table = SymbolTableBuilder()
         self.call_graph = nx.DiGraph()
@@ -21,7 +26,21 @@ class StructuralAnalyzer:
         self.file_data_map = {} # path -> parser output
 
     def analyze_codebase(self, files: List[Path]) -> Dict[str, Any]:
-        """Run full structural analysis on a list of files."""
+        """
+        Runs a full structural analysis on a provided list of source files.
+        Collects definitions (classes, functions, variables) to populate the global
+        symbol table, tracks identifiers, and builds the import dependency graph.
+        Finally, executes a suite of structural checks including cycle detection,
+        dead code detection, and unused variable analysis.
+        
+        Args:
+            files (List[Path]): A list of file paths to be analyzed.
+            
+        Returns:
+            Dict[str, Any]: A dictionary containing the populated symbol table,
+                            function cycles, detected dead code, unused variables,
+                            and raw parse data.
+        """
         print(f"Analysing {len(files)} files structurally...")
         
         all_identifiers_global = [] 
@@ -112,7 +131,14 @@ class StructuralAnalyzer:
         }
 
     def _build_import_graph(self) -> Dict[str, Set[str]]:
-        """Map file paths to the modules/files they import."""
+        """
+        Maps file paths to the names of the modules or files they import.
+        This includes both standard 'import x' and 'from x import y' patterns.
+        
+        Returns:
+            Dict[str, Set[str]]: A mapping where keys are file paths and values 
+                                 are sets of imported module/item names.
+        """
         graph = {} # {str(file_path): set(imported_names)}
         
         for file_path, data in self.raw_data.items():
@@ -129,7 +155,14 @@ class StructuralAnalyzer:
         return graph
 
     def _collect_definitions(self) -> Dict[str, Dict]:
-        """Aggregate all function/class definitions."""
+        """
+        Aggregates all function and class definitions across the analyzed codebase.
+        Extracts names from the raw parser data for each file.
+        
+        Returns:
+            Dict[str, Dict]: A dictionary mapping file paths to dictionaries containing
+                             lists of 'functions' and 'classes' defined in that file.
+        """
         defs = {} 
         for file_path, data in self.raw_data.items():
             fname = Path(file_path).name
@@ -140,7 +173,18 @@ class StructuralAnalyzer:
         return defs
 
     def _detect_cycles(self, graph: Dict[str, Set[str]]) -> List[List[str]]:
-        """Find circular import dependencies using networkx.simple_cycles()."""
+        """
+        Detects circular import dependencies within the specified graph.
+        Leverages networkx.simple_cycles() for efficient detection. Maps imported
+        module names back to known file stems to establish file-to-file relationships.
+        
+        Args:
+            graph (Dict[str, Set[str]]): The import graph mapped by _build_import_graph.
+            
+        Returns:
+            List[List[str]]: A list of circular dependency paths, where each path is a 
+                             list of filenames involved in the cycle.
+        """
         # Build a file-name-keyed DiGraph.
         # Map import names back to known file stems so edges are file → file.
         stem_to_file = {Path(p).stem: p for p in graph.keys()}
@@ -162,8 +206,18 @@ class StructuralAnalyzer:
 
     def _detect_function_cycles(self, symbol_builder: SymbolTableBuilder) -> List[List[STSymbol]]:
         """
-        Find circular function dependencies (recursion/mutual recursion).
-        Uses dependency-based call resolution instead of name-based matching.
+        Identifies circular function call dependencies, detecting both direct and 
+        mutual recursion across the codebase. Builds a precise call graph by resolving 
+        method invocations (e.g., self, super, class methods) to their corresponding 
+        Symbol objects. Uses networkx for cycle detection to bypass recursion limits.
+        
+        Args:
+            symbol_builder (SymbolTableBuilder): The fully populated symbol table 
+                                                 containing project definitions.
+            
+        Returns:
+            List[List[STSymbol]]: A list of unique function cycles, where each cycle 
+                                  is represented as a list of STSymbol objects.
         """
         # Build class hierarchy: class_name -> [base_class_names]
         class_bases = {}  # class_name -> list of base class names
@@ -277,7 +331,18 @@ class StructuralAnalyzer:
         return unique_cycles
 
     def _detect_dead_code(self, symbol_builder: SymbolTableBuilder) -> List[Dict]:
-        """Find functions that are never called anywhere across all files."""
+        """
+        Identifies functions and methods that are defined but never called 
+        anywhere within the analyzed codebase. Automatically skips Python dunder 
+        methods, main/test functions, and functions wrapped with decorators 
+        (which may be implicitly invoked by frameworks).
+        
+        Args:
+            symbol_builder (SymbolTableBuilder): The fully populated symbol table.
+            
+        Returns:
+            List[Dict]: A list of Symbol objects representing the detected dead code.
+        """
         # Collect ALL calls from ALL files
         all_calls = set()
         for data in self.raw_data.values():
@@ -317,9 +382,17 @@ class StructuralAnalyzer:
 
     def _detect_unused_variables(self, symbol_builder: SymbolTableBuilder) -> List[Dict]:
         """
-        Identify variables that are assigned but never used.
-        Checks same-file and cross-file usage via imports.
-        Tracks actual line numbers.
+        Detects local and global variables that are assigned a value but subsequently 
+        never read or accessed. Tracks usages across file scopes and cross-file imports 
+        (to prevent false positives for exported globals) utilizing Python's AST module.
+        Excludes parameters, ignored variables (starting with '_'), and dunder names.
+        
+        Args:
+            symbol_builder (SymbolTableBuilder): The populated symbol table (used for contextual data).
+            
+        Returns:
+            List[Dict]: A list of dictionaries detailing unused variables, including 
+                        their defining file, line number, scoped name, and variable type.
         """
         import ast
         

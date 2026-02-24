@@ -11,7 +11,10 @@ from dataclasses import dataclass
 
 @dataclass
 class Change:
-    """Represents a single logical change in the code."""
+    """
+    Represents a single logical change (an atomic diff block) in the code.
+    Maintains the line numbers and textual content of the before/after states.
+    """
     type: str  # 'modify', 'add', 'delete'
     line_start: int  # 1-indexed
     line_end: int    # 1-indexed, inclusive
@@ -25,7 +28,13 @@ class Change:
             self.description = self._generate_description()
     
     def _generate_description(self) -> str:
-        """Generate human-readable description of the change."""
+        """
+        Generates a human-readable summary of the modification based on its type
+        and the span of lines it affects.
+        
+        Returns:
+            str: A formatted descriptor string, e.g., "Modified lines 10-14".
+        """
         num_orig = len(self.original_lines)
         num_fixed = len(self.fixed_lines)
         
@@ -49,25 +58,34 @@ class Change:
 
 
 class DiffAnalyzer:
-    """Analyze differences between original and fixed code."""
+    """
+    Computes precise, line-by-line granular differences between the original 
+    source code and the LLM's proposed fixed code. It groups adjacent edits 
+    into logical blocks for cleaner user display.
+    """
     
     def __init__(self, context_lines: int = 0):
         """
+        Initializes the differ engine.
+        
         Args:
-            context_lines: Number of unchanged lines to include around changes
+            context_lines (int): Number of unchanged padding lines to include 
+                                 around the change blocks (currently unused).
         """
         self.context_lines = context_lines
     
     def compute_changes(self, original: str, fixed: str) -> List[Change]:
         """
-        Compute granular changes between original and fixed code.
+        Computes the diff opcodes between two strings using Python's `difflib`.
+        Maps the opcodes into independent `Change` models, and then merges
+        adjacent modifications into cohesive blocks.
         
         Args:
-            original: Original code with errors
-            fixed: Fixed code from LLM
+            original (str): Original source code with errors.
+            fixed (str): The patched code returned by the LLM.
         
         Returns:
-            List of Change objects representing individual modifications
+            List[Change]: A sequence of semantic modification blocks.
         """
         original_lines = original.splitlines()
         fixed_lines = fixed.splitlines()
@@ -120,10 +138,15 @@ class DiffAnalyzer:
     
     def _group_adjacent_changes(self, changes: List[Change]) -> List[Change]:
         """
-        Group consecutive changes that are part of the same logical modification.
-        
+        Folds consecutive or closely neighboring changes into unified logical modifications.
         For example, if line 10 is modified and line 11 is added, 
-        they should be shown as one change block.
+        they will be seamlessly merged into one continuous `Change` object representing the block.
+        
+        Args:
+            changes (List[Change]): The raw, fragmented changes from difflib.
+            
+        Returns:
+            List[Change]: The consolidated list of changes.
         """
         if not changes:
             return []
@@ -159,10 +182,14 @@ class DiffAnalyzer:
     
     def format_change_for_display(self, change: Change) -> Tuple[str, str]:
         """
-        Format a change for user-friendly display.
+        Formats a `Change` object for rich terminal or HTML display, prefixing
+        each output line with its corresponding physical line number.
         
+        Args:
+            change (Change): The internal change representation.
+            
         Returns:
-            (before_text, after_text) tuple
+            Tuple[str, str]: A tuple containing the formatted (before_text, after_text).
         """
         before_lines = []
         after_lines = []

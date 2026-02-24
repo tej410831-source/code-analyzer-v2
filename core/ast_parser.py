@@ -11,9 +11,17 @@ import tree_sitter_languages
 from tree_sitter import Parser, Language, Query
 
 class StructuralParser:
-    """Extracts structural information from source files using AST or Tree-sitter."""
+    """
+    Extracts structural information from source files using either
+    the native Python AST module (for .py files) or the Tree-sitter
+    library (for .c, .cpp, .java files).
+    """
 
     def __init__(self):
+        """
+        Initializes the parser by pre-loading Tree-sitter language bindings
+        and compiling the necessary un-compiled tag queries for C, C++, and Java.
+        """
         self.parsers = {}
         self.languages = {}
         self.queries = {}
@@ -80,7 +88,16 @@ class StructuralParser:
                 print(f"Warning: Failed to initialize Tree-sitter for {lang_id}: {e}")
 
     def parse(self, code: str, file_path: Path) -> Dict[str, Any]:
-        """Unified entry point for parsing any supported file."""
+        """
+        Unified entry point for parsing any supported file.
+
+        Args:
+            code (str): The raw source code string to parse.
+            file_path (Path): The Path object representing the file, used to determine the language via its extension.
+
+        Returns:
+            Dict[str, Any]: A dictionary containing lists of extracted 'functions', 'classes', 'imports', 'calls', etc.
+        """
         ext = file_path.suffix.lower()
         if ext == '.py':
             return self._parse_python_ast(code, file_path)
@@ -101,19 +118,34 @@ class StructuralParser:
         return {"functions": [], "classes": [], "imports": [], "calls": []}
 
     def _parse_python_ast(self, code: str, file_path: Path) -> Dict[str, Any]:
-        """Parse Python code using native AST module."""
+        """
+        Parse Python code using the native `ast` module.
+        Walks the abstract syntax tree to find classes, functions, assignments, and imports.
+
+        Args:
+            code (str): The Python source code.
+            file_path (Path): The path to the Python file.
+
+        Returns:
+            Dict[str, Any]: Extracted components (functions, classes, etc.) detailed with line numbers and scope.
+        """
         try:
             tree = ast.parse(code)
         except SyntaxError:
+            # If the file has a fatal syntax error, fail gracefully and return empty structures.
             return {"functions": [], "classes": [], "imports": [], "calls": []}
 
         all_calls = []
 
         class Analyzer(ast.NodeVisitor):
+            """
+            Inner visitor class that traverses the Python AST.
+            It tracks the current scope (function or class) to correctly nest methods and extract call sites.
+            """
             def __init__(self, source_code):
                 self.source_code = source_code
-                self.current_function = None
-                self.current_class = None
+                self.current_function = None   # Tracks the name of the function currently being visited
+                self.current_class = None      # Tracks the name of the class currently being visited
                 self.functions = []
                 self.classes = []
                 self.imports = []
@@ -123,11 +155,13 @@ class StructuralParser:
                 self.identifiers = []
 
             def visit_Import(self, node):
+                """Records standard `import X` statements."""
                 names = [alias.name for alias in node.names]
                 self.imports.append({"module": None, "names": names})
                 self.generic_visit(node)
 
             def visit_Assign(self, node):
+                """Records top-level global variables."""
                 # Capture global variables (not within function/class)
                 if not self.current_function and not self.current_class:
                     for target in node.targets:
@@ -139,17 +173,23 @@ class StructuralParser:
                 self.generic_visit(node)
 
             def visit_Name(self, node):
+                """Records all variable loads (usages)."""
                 if isinstance(node.ctx, ast.Load):
                     self.identifiers.append(node.id)
                 self.generic_visit(node)
 
 
             def visit_ImportFrom(self, node):
+                """Records `from X import Y` statements."""
                 names = [alias.name for alias in node.names]
                 self.imports.append({"module": node.module, "names": names})
                 self.generic_visit(node)
 
             def visit_ClassDef(self, node):
+                """
+                Parses a class definition.
+                Temporarily sets `self.current_class` so child methods can nest themselves here.
+                """
                 prev_class = self.current_class
                 self.current_class = node.name
                 
@@ -187,6 +227,10 @@ class StructuralParser:
                 self.current_class = prev_class
 
             def visit_FunctionDef(self, node):
+                """
+                Parses a `def` function or method.
+                Temporarily sets `self.current_function` and extracts argument signatures and return hints.
+                """
                 prev_func = self.current_function
                 prev_calls = self.calls_in_current
                 
@@ -251,6 +295,10 @@ class StructuralParser:
             visit_AsyncFunctionDef = visit_FunctionDef
 
             def visit_Call(self, node):
+                """
+                Parses function/method invocations (e.g., `foo()`, `self.bar()`).
+                Resolves the 'receiver' if the call is a method call.
+                """
                 call_name = None
                 receiver = None  # "self", "super", a class name, or None (bare call)
                 
@@ -295,7 +343,17 @@ class StructuralParser:
         }
 
     def _parse_with_treesitter(self, code: str, lang_id: str) -> Dict[str, Any]:
-        """Extract functions and classes using Tree-sitter queries."""
+        """
+        Extract functions, classes, and globals using Tree-sitter queries for C, C++, and Java.
+
+        Args:
+            code (str): The raw source code of the file.
+            lang_id (str): The tree-sitter language identifier ('c', 'cpp', or 'java').
+
+        Returns:
+            Dict[str, Any]: Extraction dictionary matching the native AST structure, containing
+                            classes, functions, imports, global variables, and function calls.
+        """
         parser = self.parsers[lang_id]
         query = self.queries.get(lang_id)
         usage_query = self.queries_usage.get(lang_id)
