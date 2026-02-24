@@ -1,4 +1,4 @@
-def get_config_value():
+def get_config_value() -> str:
     return "42" 
 
 def calculate_score():

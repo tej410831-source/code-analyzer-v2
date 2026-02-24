@@ -169,6 +169,7 @@ class StructuralParser:
                 class_data = {
                     "name": node.name,
                     "line": node.lineno,
+                    "end_line": getattr(node, "end_lineno", node.lineno),
                     "methods": [],
                     "attributes": [],
                     "bases": bases,
@@ -194,7 +195,16 @@ class StructuralParser:
                 self.calls_detailed_in_current = []
                 
                 args = [arg.arg for arg in node.args.args]
-                signature = f"{node.name}({', '.join(args)})"
+                
+                # Extract return annotation (type hint) if present
+                returns_str = ""
+                if node.returns:
+                    try:
+                        returns_str = " -> " + ast.unparse(node.returns)
+                    except Exception:
+                        pass # Fallback if unparse fails on older Python versions
+                
+                signature = f"{node.name}({', '.join(args)}){returns_str}"
                 
                 try:
                     body_code = ast.get_source_segment(self.source_code, node)
@@ -219,6 +229,7 @@ class StructuralParser:
                 func_data = {
                     "name": node.name,
                     "line": node.lineno,
+                    "end_line": getattr(node, "end_lineno", node.lineno),
                     "signature": signature,
                     "body_code": body_code,
                     "calls": [c["name"] for c in self.calls_detailed_in_current],
@@ -326,6 +337,7 @@ class StructuralParser:
                 results["classes"].append({
                     "name": current_class,
                     "line": node.start_point[0] + 1,
+                    "end_line": node.end_point[0] + 1,
                     "methods": [],
                     "attributes": [],
                     "body_code": code[node.start_byte:node.end_byte]
@@ -381,6 +393,7 @@ class StructuralParser:
                 results["functions"].append({
                     "name": name,
                     "line": node.start_point[0] + 1,
+                    "end_line": node.end_point[0] + 1,
                     "signature": signature,
                     "body_code": code[node.start_byte:node.end_byte],
                     "calls": [],

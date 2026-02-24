@@ -373,144 +373,127 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
             functions = parse_result.get("functions", [])
             
             # ── Context: build cross-file signature hints from symbol table ──────
-            # Instead of raw import strings, resolve what each function the target
-            # CALLS actually looks like (signature only, not the full body).
-            # This is far more useful context for a small LLM.
+            # Find Audit Units (Standalone functions + Classes)
+            standalone_functions = [f for f in functions if not f.get("parent_class")]
+            classes = parse_result.get("classes", [])
+            audit_units = standalone_functions + classes
+            audit_units.sort(key=lambda x: x["line"])
+            
             language = lang_map.get(file_path.suffix, 'python')
             skip_file = False
-
-            def build_cross_file_signatures(func_data: dict) -> str:
-                """Return signature strings of functions this target calls,
-                resolved via the global symbol table."""
-                sigs = []
-                for call_name in func_data.get("calls", []):
+            
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    file_lines = f.read().split("\n")
+            except Exception:
+                file_lines = []
+            
+            # Helper to get all calls made by an audit unit
+            def get_calls_for_unit(u):
+                calls = list(u.get("calls", []))
+                if "methods" in u:
+                    for m_name in u["methods"]:
+                        method_func = next((f for f in functions if f["name"] == m_name and f.get("parent_class") == u["name"]), None)
+                        if method_func:
+                            calls.extend(method_func.get("calls", []))
+                return set(calls)
+            
+            for idx, unit in enumerate(audit_units, 1):
+                sym_name = unit['name']
+                unit_start = unit['line']
+                unit_type = "Class" if "methods" in unit else "Function"
+                
+                console.print(f"  [dim]Auditing {unit_type}: {sym_name}...[/dim]")
+                
+                # --- Assemble Context Packets ---
+                
+                # Upstream units (ones that end before this unit starts)
+                upstream_units = [u for u in audit_units if u.get("end_line", 0) < unit_start]
+                upstream_ranges = [(u["line"], u.get("end_line", u["line"])) for u in upstream_units]
+                
+                # Layer 1: The Global Genesis
+                layer1_lines = []
+                for i in range(1, unit_start):
+                    in_upstream = any(start <= i <= end for start, end in upstream_ranges)
+                    if not in_upstream and i - 1 < len(file_lines):
+                        layer1_lines.append(file_lines[i - 1])
+                layer1_code = "\n".join(layer1_lines).strip()
+                
+                # Layer 2: The Upstream API Map
+                layer2_signatures = []
+                for u in upstream_units:
+                    if "methods" in u:
+                        layer2_signatures.append(f"class {u['name']}:")
+                        for m_name in u["methods"]:
+                            m_func = next((f for f in functions if f["name"] == m_name and f.get("parent_class") == u["name"]), None)
+                            if m_func:
+                                layer2_signatures.append(f"    {m_func.get('signature', 'def ' + m_name + '()')}")
+                    else:
+                        u_func = next((f for f in functions if f["name"] == u["name"] and not f.get("parent_class")), None)
+                        if u_func:
+                            layer2_signatures.append(u_func.get("signature", f"def {u['name']}()"))
+                        else:
+                            layer2_signatures.append(f"def {u['name']}()")
+                layer2_code = "\n".join(layer2_signatures)
+                
+                # Layer 3: The Audit Target
+                layer3_code = unit.get("body_code", "")
+                
+                # Layer 4: The Dependency Contracts
+                unit_calls = get_calls_for_unit(unit)
+                layer4_deps = []
+                for call_name in unit_calls:
                     matches = symbol_table.find_symbols_by_name(call_name)
                     for sym in matches:
-                        # Skip the function itself to avoid trivial self-references
-                        if sym.file == file_path and sym.name == func_data.get("name"):
+                        # Avoid self-referencing
+                        if sym.file == file_path and sym.name == sym_name:
                             continue
-                        origin = f"{sym.file.name}" if sym.file != file_path else "same file"
-                        sigs.append(f"# from {origin}\n{sym.signature}")
-                return "\n".join(sigs) if sigs else ""
-
-            # 2. Sequential Function Analysis
-            for target_func in functions:
-                sym_name = target_func['name']
+                        tag = "[INTERNAL]" if sym.file == file_path else "[EXTERNAL]"
+                        layer4_deps.append(f"{tag} {sym.signature}")
+                layer4_code = "\n".join(layer4_deps)
                 
-                # Build Context (Identical logic as before)
-                class_ctx = ""
-                if target_func.get("parent_class"):
-                    cls_name = target_func["parent_class"]
-                    cls_data = next((c for c in parse_result.get("classes", []) if c["name"] == cls_name), None)
-                    if cls_data:
-                        skel = [f"class {cls_name} {{"]
-                        if cls_data.get("attributes"):
-                            for a in cls_data["attributes"]: skel.append(f"    {a};")
-                        skel.append(f"    // ... other methods ...")
-                        skel.append(f"    // === TARGET: {sym_name} ===")
-                        for l in target_func["body_code"].splitlines():
-                            skel.append(f"    {l}")
-                        skel.append("}")
-                        class_ctx = "\n".join(skel)
-
-                dep_hints = ""
-                if target_func.get("calls"):
-                    dep_hints += "Functions this calls: " + ", ".join(target_func["calls"]) + "\n"
-
-                # Resolve cross-file signatures for what this function calls
-                cross_file_ctx = build_cross_file_signatures(target_func)
-
-                # LLM Analysis
-                console.print(f"  [dim]Auditing: {sym_name}...[/dim]")
-                bugs, corrected_code = await bug_detector.analyze_symbol(
-                    sym_name, target_func["body_code"], language, file_path,
-                    class_context=class_ctx, dependency_hints=dep_hints,
-                    global_vars="", imports_list=cross_file_ctx
+                # --------------------------------
+                
+                # Send to bug detector
+                from rich.prompt import Prompt
+                    
+                bugs, corrected_code, mock_trace, critique = await bug_detector.analyze_audit_unit(
+                    sym_name, layer1_code, layer2_code, layer3_code, layer4_code, language, file_path.name
                 )
                 
                 priority_bugs = [b for b in bugs if b.severity.lower() in ['critical', 'high', 'medium', 'low']]
                 
                 if priority_bugs:
                     console.print("\n" + "─"*50)
-                    console.print(f"[bold red]BUGS DETECTED[/bold red] in [cyan]{sym_name}[/cyan]")
+                    console.print(f"[bold red]BUGS DETECTED[/bold red] in [cyan]{unit_type} {sym_name}[/cyan]")
+                    
+                    # Print Execution Trace and Critique if available
+                    if mock_trace:
+                        console.print(f"\n[dim italic]Mock Trace:[/dim italic]\n[dim]{mock_trace}[/dim]")
+                    if critique:
+                        console.print(f"\n[dim italic]Socratic Critique:[/dim italic]\n[dim]{critique}[/dim]")
                     
                     for i, bug in enumerate(priority_bugs, 1):
                         console.print(f"\n[bold]{i}. Issue:[/bold] {bug.description}")
                         console.print(f"[green]   Suggestion:[/green] {bug.suggestion}")
                     
-                    # Show ONE integrated AI code patch for the whole function
                     if corrected_code:
                         console.print(Panel(
                             Syntax(corrected_code, language, theme="monokai", line_numbers=True),
-                            title=f"[bold blue]UNIFIED FIX for {sym_name}[/bold blue]", 
+                            title=f"[bold blue]UNIFIED FIX for {sym_name}[/bold blue]",
                             border_style="blue"
                         ))
-                    else:
-                        console.print(f"\n  [dim]No code patch generated for these issues.[/dim]")
                 else:
-                    console.print(f"  [green]✓ No major bugs found in {sym_name}.[/green]")
-                    
+                    console.print(f"  [green]✓ Clean (no bugs) in {sym_name}.[/green]")
+                
                 action = Prompt.ask("\n[bold]Next [[white]Enter[/white]=Next, [white]s[/white]=Skip File][/bold]", choices=["", "s"], default="")
                 if action == "s":
                     skip_file = True
                     break
-            
+
             if skip_file:
                 continue
 
-            # 3. Method-less Class Analysis (Data classes, etc.)
-            parsed_classes = parse_result.get("classes", [])
-            for cls in parsed_classes:
-                # Only analyze if it has NO methods (methods are handled in the function loop)
-                if cls["methods"]:
-                    continue
-                
-                cls_name = cls["name"]
-                console.print(f"  [dim]Auditing Class: {cls_name}...[/dim]")
-                
-                # Context for Class:
-                # - Imports (already extracted)
-                # - Globals (already extracted)
-                # - Bases (inheritance)
-                bases_str = ""
-                if cls.get("bases"):
-                    bases_str = f"Inherits from: {', '.join(cls['bases'])}\n"
-                
-                class_bugs, corrected_code = await bug_detector.analyze_symbol(
-                    cls_name, 
-                    cls.get("body_code", ""), 
-                    language, 
-                    file_path,
-                    class_context="", # It IS the class
-                    dependency_hints=bases_str,
-                    global_vars=global_vars_str,
-                    imports_list=imports_str
-                )
-                
-                cls_priority_bugs = [b for b in class_bugs if b.severity.lower() in ['critical', 'high', 'medium', 'low']]
-                
-                if cls_priority_bugs:
-                     console.print("\n" + "─"*50)
-                     console.print(f"[bold red]BUGS DETECTED[/bold red] in [cyan]Class {cls_name}[/cyan]")
-                     
-                     for i, bug in enumerate(cls_priority_bugs, 1):
-                         console.print(f"\n[bold]{i}. Issue:[/bold] {bug.description}")
-                         console.print(f"[green]   Suggestion:[/green] {bug.suggestion}")
-                     
-                     if corrected_code:
-                        console.print(Panel(Syntax(corrected_code, language, theme="monokai", line_numbers=True), title=f"UNIFIED FIX for Class {cls_name}", border_style="blue"))
-                     else:
-                        console.print(f"  [dim]No code patch generated for these issues.[/dim]")
-                     
-                     action = Prompt.ask("\n[bold]Next [[white]Enter[/white]=Next, [white]s[/white]=Skip File][/bold]", choices=["", "s"], default="")
-                     if action == "s":
-                         skip_file = True
-                         break
-                else:
-                    console.print(f"  [green]✓ No major bugs found in Class {cls_name}.[/green]")
-            
-            if skip_file:
-                continue
         console.print("[bold green]Semantic Analysis Complete.[/bold green]")
     # Phase 5: Redundancy Detection
     duplicates = []

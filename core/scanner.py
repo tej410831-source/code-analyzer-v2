@@ -19,6 +19,11 @@ class FileScanner:
     
     def scan(self) -> List[Path]:
         """Scan for code files."""
+        if self.root_path.is_file():
+            if self.root_path.suffix in self.extensions:
+                return [self.root_path]
+            return []
+            
         code_files = []
         
         for root, dirs, files in os.walk(self.root_path):

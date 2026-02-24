@@ -26,6 +26,7 @@ MANIFEST
 venv/
 env/
 ENV/
+myenv/
 .env
 .venv
 env.bak/

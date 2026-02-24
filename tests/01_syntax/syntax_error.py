@@ -1,4 +1,4 @@
 def broken_function():
     print("This is broken")
-    if True
+    if True:
         print("Missing colons")

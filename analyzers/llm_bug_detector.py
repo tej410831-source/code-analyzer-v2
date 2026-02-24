@@ -138,6 +138,110 @@ Respond with a JSON object:
   "corrected_code": "<complete fixed code for the entire symbol, resolving ALL issues>"
 }}"""
 
+    async def analyze_audit_unit(
+        self,
+        symbol_name: str,
+        layer1: str,
+        layer2: str,
+        layer3: str,
+        layer4: str,
+        language: str,
+        file_name: str,
+        verbose: bool = False
+    ) -> tuple[List[SemanticBug], str, str, str]:
+        """
+        Analyzes an Audit Unit (Class or Standalone Function) using a High-Fidelity Context Packet.
+        Returns: (List[SemanticBug], corrected_code, mock_execution_trace, socratic_critique)
+        """
+        prompt = self._build_audit_unit_prompt(symbol_name, layer1, layer2, layer3, layer4, language, file_name)
+
+        if verbose:
+            print(f"\n[bold blue]--- HIGH-FIDELITY AUDIT PROMPT ({symbol_name}) ---[/bold blue]")
+            print(prompt)
+            print("[bold blue]--------------------------------------------------[/bold blue]\n")
+
+        try:
+            response = await self.llm_client.generate_completion(prompt, temperature=0.1)
+            result = robust_json_load(response)
+
+            if not result:
+                return [], "", "", ""
+
+            bugs = []
+            for issue in result.get("issues", []):
+                bugs.append(SemanticBug(
+                    bug_type=issue.get("type", "bug"),
+                    severity=issue.get("severity", "medium"),
+                    line=issue.get("line", 0),
+                    description=issue.get("description", ""),
+                    suggestion=issue.get("suggestion", "")
+                ))
+
+            corrected_code = result.get("corrected_code", "")
+            mock_trace = result.get("mock_trace", "")
+            socratic_critique = result.get("socratic_critique", "")
+            
+            return bugs, corrected_code, mock_trace, socratic_critique
+        except Exception as e:
+            print(f"High-fidelity analysis failed for {symbol_name}: {e}")
+            return [], "", "", ""
+
+    def _build_audit_unit_prompt(
+        self, name: str, layer1: str, layer2: str, layer3: str, layer4: str, lang: str, file_name: str
+    ) -> str:
+        return f"""You are a Senior Semantic Code Auditor for {lang}.
+Your job is to find state mismatches, contract violations, logic contradictions, and memory leaks.
+You must perform a 'mental-model' trace and a 'Socratic Self-Critique' before finalizing issues.
+
+<LAYER_1_THE_WORLD>
+Follow this code to understand the global state BEFORE the target runs:
+```{lang}
+{layer1}
+```
+</LAYER_1_THE_WORLD>
+
+<LAYER_2_THE_UPSTREAM_API_MAP>
+These functions/classes exist upstream. Assume they behave EXACTLY as their contracts describe:
+```{lang}
+{layer2}
+```
+</LAYER_2_THE_UPSTREAM_API_MAP>
+
+<LAYER_3_THE_TARGET>
+This is the ONLY code you are tasked to audit for bugs during this pass. Look for mismatches with the other layers.
+```{lang}
+{layer3}
+```
+</LAYER_3_THE_TARGET>
+
+<LAYER_4_THE_DEPENDENCY_CONTRACTS>
+The target calls these external or internal dependencies. Note their ownership and contracts:
+```{lang}
+{layer4}
+```
+</LAYER_4_THE_DEPENDENCY_CONTRACTS>
+
+**Your Task (The Three-Step Prompt):**
+Step 1: Trace the data flow through the global code (Layer 1) into the target (Layer 3). Output this as 'mock_trace'.
+Step 2: Find semantic bugs based on that trace (e.g., Unchecked Contracts, Logic Contradictions, Resource Leaks, Type Mismatches). CRITICAL: explicitly verify DATA TYPES when combining variables or invoking functions. If the Upstream API Map indicates a function returns a string, and Layer 3 adds an integer to it, that is a logic error!
+Step 3: Critique your findings ('socratic_critique'). Ask yourself: "Is there a logical reason this code was written this way? Am I misinterpreting the Global Context?" Filter out style warnings.
+
+Respond ONLY with a JSON object in this format:
+{{
+  "mock_trace": "<Step 1: brief mental-execution trace detailing state changes before the target runs>",
+  "socratic_critique": "<Step 3: defense pass questioning your own findings to filter out false positives>",
+  "issues": [
+    {{
+      "type": "logic_error|security|performance|error_handling|race_condition",
+      "severity": "critical|high|medium|low",
+      "line": <line_number_inside_target>,
+      "description": "<plain-text description of the semantic failure>",
+      "suggestion": "<plain-text suggestion>"
+    }}
+  ],
+  "corrected_code": "<complete fixed code for LAYER 3 ONLY, resolving ALL issues. If no issues, leave empty.>"
+}}"""
+
     async def analyze_code(self, file_path: Path, code: str, language: str, verbose: bool = False) -> tuple[List[SemanticBug], str]:
         """
         Analyze the entire file content.
