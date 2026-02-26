@@ -151,6 +151,105 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
     circular_deps = []
     cycles = {"imports": [], "calls": []}
     symbol_table = None
+    duplicates = []
+    bugs = []
+
+    # ── Reusable helper: build + save report after any phase ──────────────────
+    def save_report(label: str):
+        """Serialise current results and write report.json + report.html."""
+
+        # Serialise dead_code_symbols (Symbol objects → dicts)
+        dc_list = []
+        for sym in dead_code_symbols:
+            try:
+                dc_list.append({"name": sym.name, "file": str(sym.file),
+                                 "line": sym.line,
+                                 "signature": getattr(sym, "signature", "")})
+            except Exception:
+                pass
+
+        # Serialise duplicates
+        dup_list = []
+        for dup in duplicates:
+            try:
+                dup_list.append({
+                    "functions": [{"name": f.name, "file": str(f.file),
+                                   "line": f.line} for f in dup.functions],
+                    "similarity": dup.similarity,
+                    "reason": dup.reason,
+                    "suggestion": getattr(dup, "suggestion", ""),
+                })
+            except Exception:
+                pass
+
+        # Serialise bugs
+        bugs_list = []
+        for b in (bugs if isinstance(bugs, list) else []):
+            try:
+                bugs_list.append({
+                    "description": getattr(b, "description", str(b)),
+                    "severity":    getattr(b, "severity", "unknown"),
+                    "suggestion":  getattr(b, "suggestion", ""),
+                    "file":        getattr(b, "file", ""),
+                    "line":        getattr(b, "line", 0),
+                })
+            except Exception:
+                pass
+
+        # Serialise circular deps
+        circ_list = []
+        for cycle in circular_deps:
+            try:
+                circ_list.append([str(p) for p in cycle])
+            except Exception:
+                pass
+
+        total = (len(syntax_errors) + len(dc_list) +
+                 len(circ_list) + len(dup_list) + len(bugs_list))
+
+        data = {
+            "metadata": {
+                "folder":         str(folder),
+                "analysis_mode":  analysis_mode,
+                "phase_saved":    label,
+                "files_analyzed": len(files),
+                "valid_files":    len(valid_files),
+            },
+            "summary": {
+                "total_issues":  total,
+                "syntax_errors": len(syntax_errors),
+                "dead_code":     len(dc_list),
+                "circular_deps": len(circ_list),
+                "duplicates":    len(dup_list),
+                "bugs":          len(bugs_list),
+                "critical":      sum(1 for b in bugs_list
+                                     if b.get("severity", "").lower() == "critical"),
+            },
+            "syntax_errors": syntax_errors,
+            "bugs":          bugs_list,
+            "cross_file_analysis": {
+                "circular_dependencies": circ_list,
+                "dead_code":             dc_list,
+                "duplicate_functions":   dup_list,
+            },
+        }
+
+        # Write JSON
+        try:
+            with open(output, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, default=str)
+            console.print(f"[green]📄 report.json updated[/green] after [bold]{label}[/bold] → {output}")
+        except Exception as e:
+            console.print(f"[red]✗ report.json write failed: {e}[/red]")
+
+        # Write HTML
+        html_path = output.with_suffix(".html")
+        try:
+            HTMLReportGenerator().generate(data, html_path)
+            console.print(f"[green]🌐 report.html updated[/green] after [bold]{label}[/bold] → {html_path}")
+        except Exception as e:
+            console.print(f"[red]✗ report.html write failed: {e}[/red]")
+    # ─────────────────────────────────────────────────────────────────────────
     
     # ── File-by-File Syntax Flow ──────────────────────────────
     if analysis_mode in ['full', 'syntax']:
@@ -222,6 +321,7 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
         if applied_fixes:
             console.print(f"  ✅ {len(applied_fixes)} files fixed")
         console.print(f"{'─'*50}\n")
+        save_report("Syntax Check")
     else:
         # Non-syntax modes: just silently classify files
         for file_path in files:
@@ -353,7 +453,8 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
         else:
             console.print("  [green]✓ No circular imports detected.[/green]\n")
         console.print()
-    
+        save_report("Structural Analysis")
+
     # Phase 3: Semantic Bug Detection
     if analysis_mode in ['full', 'semantic']:
         console.print("\n[bold magenta]═══ Phase 3: Semantic Bug Detection ═══[/bold magenta]\n")
@@ -518,6 +619,8 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
                 continue
 
         console.print("[bold green]Semantic Analysis Complete.[/bold green]")
+        save_report("Semantic Bug Detection")
+
     # Phase 5: Redundancy Detection
     duplicates = []
     if analysis_mode in ['full', 'redundancy']:
@@ -545,11 +648,118 @@ async def run_analysis(folder: Path, output: Path, vllm_url: str, generate_fixes
                 console.print(f"  [dim]Total: {len(duplicates)} duplicate pair(s) found[/dim]\n")
             else:
                 console.print("  [green]✓ No redundant or duplicate functions detected.[/green]\n")
+            save_report("Redundancy Detection")
         else:
             console.print("[red]  ✗ Redundancy detection requires structural analysis first. Skipping.[/red]\n")
-    
 
+    # ── AUTO REPORT GENERATION ─────────────────────────────────────────────────
+    # Runs after every phase completes. Saves report.json + report.html to disk.
 
+    console.print("\n[bold cyan]═══ Generating Report ═══[/bold cyan]")
+
+    # --- Build serialisable dead_code list ---
+    dead_code_list = []
+    for sym in dead_code_symbols:
+        try:
+            dead_code_list.append({
+                "name": sym.name,
+                "file": str(sym.file),
+                "line": sym.line,
+                "signature": getattr(sym, "signature", ""),
+            })
+        except Exception:
+            pass  # skip any non-serialisable symbol
+
+    # --- Build serialisable duplicates list ---
+    duplicates_list = []
+    for dup in duplicates:
+        try:
+            duplicates_list.append({
+                "functions": [
+                    {"name": f.name, "file": str(f.file), "line": f.line}
+                    for f in dup.functions
+                ],
+                "similarity": dup.similarity,
+                "reason": dup.reason,
+                "suggestion": getattr(dup, "suggestion", ""),
+            })
+        except Exception:
+            pass
+
+    # --- Build serialisable bugs list ---
+    bugs_list = []
+    for b in (bugs if isinstance(bugs, list) else []):
+        try:
+            bugs_list.append({
+                "description": getattr(b, "description", str(b)),
+                "severity":    getattr(b, "severity", "unknown"),
+                "suggestion":  getattr(b, "suggestion", ""),
+                "file":        getattr(b, "file", ""),
+                "line":        getattr(b, "line", 0),
+            })
+        except Exception:
+            pass
+
+    # --- Circular deps: convert to list-of-lists of strings ---
+    circular_deps_serialisable = []
+    for cycle in circular_deps:
+        try:
+            circular_deps_serialisable.append([str(p) for p in cycle])
+        except Exception:
+            pass
+
+    # --- Assemble the full report dict ---
+    total_issues = (
+        len(syntax_errors)
+        + len(dead_code_list)
+        + len(circular_deps_serialisable)
+        + len(duplicates_list)
+        + len(bugs_list)
+    )
+
+    report_data = {
+        "metadata": {
+            "folder":         str(folder),
+            "analysis_mode":  analysis_mode,
+            "files_analyzed": len(files),
+            "valid_files":    len(valid_files),
+        },
+        "summary": {
+            "total_issues":   total_issues,
+            "syntax_errors":  len(syntax_errors),
+            "dead_code":      len(dead_code_list),
+            "circular_deps":  len(circular_deps_serialisable),
+            "duplicates":     len(duplicates_list),
+            "bugs":           len(bugs_list),
+            "critical":       sum(1 for b in bugs_list if b.get("severity", "").lower() == "critical"),
+        },
+        "syntax_errors":  syntax_errors,
+        "bugs":           bugs_list,
+        "cross_file_analysis": {
+            "circular_dependencies": circular_deps_serialisable,
+            "dead_code":             dead_code_list,
+            "duplicate_functions":   duplicates_list,
+        },
+    }
+
+    # --- Write report.json ---
+    try:
+        with open(output, "w", encoding="utf-8") as f:
+            json.dump(report_data, f, indent=2, default=str)
+        console.print(f"[green]✅ report.json saved →[/green] [bold]{output}[/bold]")
+    except Exception as e:
+        console.print(f"[red]✗ Could not write report.json: {e}[/red]")
+
+    # --- Write report.html ---
+    html_path = output.with_suffix(".html")
+    try:
+        html_gen = HTMLReportGenerator()
+        html_gen.generate(report_data, html_path)
+        console.print(f"[green]✅ report.html saved →[/green] [bold]{html_path}[/bold]")
+    except Exception as e:
+        console.print(f"[red]✗ Could not write report.html: {e}[/red]")
+
+    console.print(f"\n[bold green]Analysis complete![/bold green]\n")
 
 
 if __name__ == "__main__":
